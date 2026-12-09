@@ -1,0 +1,45 @@
+name: produce-reel
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "عنوان الريلز"
+        required: true
+      chat_id:
+        description: "معرّف محادثة تليجرام"
+        required: true
+  repository_dispatch:
+    types: [produce_reel]
+
+jobs:
+  produce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TOPIC: ${{ github.event.inputs.topic || github.event.client_payload.topic }}
+      CHAT_ID: ${{ github.event.inputs.chat_id || github.event.client_payload.chat_id }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+      VOICE: ar-EG-ShakirNeural
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+      - name: Generate reel
+        run: python generate_reel.py
+      - name: Keep the video as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reel
+          path: out/reel.mp4
+          if-no-files-found: ignore
