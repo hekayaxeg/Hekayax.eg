@@ -8,6 +8,7 @@ Environment variables
   TELEGRAM_BOT_TOKEN  bot token from @BotFather (required unless DRY_RUN=1)
 
 Optional
+  STATUS_MESSAGE_ID   Telegram message ID to edit with live progress updates
   DRY_RUN=1           skip Gemini and Telegram, use sample_script.json, keep video in out/
   OUT_DIR             output folder (default: out)
   VOICE               edge-tts voice (default: ar-EG-ShakirNeural, or ar-SA-HamedNeural)
@@ -33,6 +34,7 @@ TOPIC = os.environ.get("TOPIC", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+STATUS_MESSAGE_ID = os.environ.get("STATUS_MESSAGE_ID", "").strip()
 DRY_RUN = os.environ.get("DRY_RUN", "") == "1"
 OUT = os.environ.get("OUT_DIR", "out")
 VOICE = os.environ.get("VOICE", "ar-EG-ShakirNeural")
@@ -42,6 +44,8 @@ W, H, FPS = 1080, 1920, 30
 STYLE = ("3D Pixar style cinematic animation, consistent characters and colors, "
          "dramatic lighting, vibrant colors, vertical 9:16, no text, no letters, no watermark. ")
 TASHKEEL = re.compile("[\u064B-\u0652\u0670]")
+
+_status_msg_id = STATUS_MESSAGE_ID
 
 
 def log(*a):
@@ -56,6 +60,38 @@ def duration(path):
     out = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                                    "-of", "csv=p=0", path])
     return float(out.decode().strip())
+
+
+def update_progress(percent, stage):
+    global _status_msg_id
+    if DRY_RUN or not TELEGRAM_BOT_TOKEN or not CHAT_ID:
+        return
+    p = max(0, min(100, int(round(percent))))
+    filled = round(p / 10)
+    bar = "▓" * filled + "░" * (10 - filled)
+    icon = "✅" if p >= 100 else "⏳"
+    title_line = "«%s»\n" % TOPIC if TOPIC else ""
+    text = "%s جاري إنتاج الفيديو: %s%s %d%%\n📍 %s" % (icon, title_line, bar, p, stage)
+    api = "https://api.telegram.org/bot%s" % TELEGRAM_BOT_TOKEN
+    try:
+        if _status_msg_id:
+            r = requests.post(
+                api + "/editMessageText",
+                json={"chat_id": CHAT_ID, "message_id": int(_status_msg_id), "text": text},
+                timeout=15,
+            )
+            if r.status_code == 200:
+                return
+        r = requests.post(
+            api + "/sendMessage",
+            json={"chat_id": CHAT_ID, "text": text},
+            timeout=15,
+        )
+        data = r.json()
+        if data.get("ok") and data.get("result"):
+            _status_msg_id = str(data["result"]["message_id"])
+    except Exception as exc:
+        log("progress update skipped:", exc)
 
 
 # ---------------------------------------------------------------- 1. script
@@ -210,18 +246,19 @@ def fetch_image(prompt, idx, path):
 
 def build_images(prompts, tmp):
     paths = []
+    total_imgs = len(prompts)
     for i, p in enumerate(prompts):
         path = os.path.join(tmp, "img%02d.jpg" % i)
-        if os.path.exists(path) and os.path.getsize(path) > 5000:
-            paths.append(path)
-            continue
-        if not fetch_image(p, i + 1, path):
-            if paths:  # reuse the previous picture rather than failing the whole reel
-                log("image %d failed, reusing the previous image" % (i + 1))
-                shutil.copy(paths[-1], path)
-            else:
-                raise RuntimeError("first image could not be generated")
+        if not (os.path.exists(path) and os.path.getsize(path) > 5000):
+            if not fetch_image(p, i + 1, path):
+                if paths:  # reuse the previous picture rather than failing the whole reel
+                    log("image %d failed, reusing the previous image" % (i + 1))
+                    shutil.copy(paths[-1], path)
+                else:
+                    raise RuntimeError("first image could not be generated")
         paths.append(path)
+        pct = 35 + round(((i + 1) / max(1, total_imgs)) * 45)
+        update_progress(pct, "توليد صور المشاهد (%d من %d)..." % (i + 1, total_imgs))
     return paths
 
 
@@ -354,9 +391,19 @@ def send_telegram(video, caption):
 
 def notify_failure(msg):
     if TELEGRAM_BOT_TOKEN and CHAT_ID and not DRY_RUN:
+        api = "https://api.telegram.org/bot%s" % TELEGRAM_BOT_TOKEN
         try:
-            requests.post("https://api.telegram.org/bot%s/sendMessage" % TELEGRAM_BOT_TOKEN,
-                          data={"chat_id": CHAT_ID, "text": "⚠️ فشل إنتاج الفيديو: " + msg[:300]}, timeout=30)
+            if _status_msg_id:
+                requests.post(
+                    api + "/editMessageText",
+                    json={"chat_id": CHAT_ID, "message_id": int(_status_msg_id), "text": "❌ توقف إنتاج الفيديو بسبب خطأ."},
+                    timeout=15,
+                )
+            requests.post(
+                api + "/sendMessage",
+                data={"chat_id": CHAT_ID, "text": "⚠️ فشل إنتاج الفيديو: " + msg[:300]},
+                timeout=30,
+            )
         except Exception:
             pass
 
@@ -376,6 +423,7 @@ def main():
     os.makedirs(tmp, exist_ok=True)
 
     try:
+        update_progress(15, "كتابة السكربت وتقسيم المشاهد بالذكاء الاصطناعي...")
         if DRY_RUN:
             here = os.path.dirname(os.path.abspath(__file__))
             script = validate_script(json.load(open(os.path.join(here, "sample_script.json"), encoding="utf-8")))
@@ -385,13 +433,22 @@ def main():
         with open(os.path.join(OUT, "script.json"), "w", encoding="utf-8") as f:
             json.dump(script, f, ensure_ascii=False, indent=2)
 
+        update_progress(25, "توليد التعليق الصوتي بالعربية...")
         voice, vdur = build_voice(script["voiceover_text"], tmp)
         log("voice length: %.1f s" % vdur)
         if not 20 <= vdur <= 31:
             log("warning: voice length is outside the 22-28 s target")
+
+        update_progress(35, "توليد صور المشاهد (0 من %d)..." % len(script["image_prompts"]))
         images = build_images(script["image_prompts"], tmp)
+
+        update_progress(84, "تجهيز الترجمة النصية على الشاشة...")
         subs = render_subs(script["subtitle_sentences"], vdur - 0.7, tmp)
+
+        update_progress(88, "تحريك المشاهد وبناء اللقطات...")
         clips = make_clips(images, vdur, tmp)
+
+        update_progress(93, "دمج الصوت والصور والمونتاج النهائي...")
         final = os.path.join(OUT, "reel.mp4")
         assemble(clips, subs, voice, vdur, tmp, final)
         log("video ready: %s (%.1f s, %.1f MB)" % (final, duration(final), os.path.getsize(final) / 1e6))
@@ -402,7 +459,9 @@ def main():
         if DRY_RUN:
             log("DRY_RUN: Telegram skipped")
         else:
+            update_progress(97, "رفع الفيديو النهائي وإرساله إلى تليجرام...")
             send_telegram(final, caption)
+            update_progress(100, "تم إنتاج الفيديو وإرساله بنجاح!")
     except Exception as exc:
         notify_failure(str(exc))
         raise
