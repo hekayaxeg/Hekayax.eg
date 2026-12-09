@@ -39,7 +39,7 @@ DRY_RUN = os.environ.get("DRY_RUN", "") == "1"
 OUT = os.environ.get("OUT_DIR", "out")
 VOICE = os.environ.get("VOICE", "ar-EG-ShakirNeural")
 RATE = "+15%"
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MODEL = "gemini-3.5-flash"
 W, H, FPS = 1080, 1920, 30
 STYLE = ("3D Pixar style cinematic animation, consistent characters and colors, "
          "dramatic lighting, vibrant colors, vertical 9:16, no text, no letters, no watermark. ")
