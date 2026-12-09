@@ -19,6 +19,7 @@ jobs:
     env:
       TOPIC: ${{ github.event.inputs.topic || github.event.client_payload.topic }}
       CHAT_ID: ${{ github.event.inputs.chat_id || github.event.client_payload.chat_id }}
+      STATUS_MESSAGE_ID: ${{ github.event.client_payload.status_message_id }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
